@@ -497,6 +497,10 @@ const majorSlots = Array.from({ length: TOTAL_DAY_MINUTES / MAJOR_MINUTES }, (_,
           <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 6l12 12M18 6L6 18"/></svg>
         </button>
       </div>
+      <button id="detail-delete" type="button"
+        class="mt-2 min-h-11 w-full rounded-full border border-red-200 px-6 py-2.5 font-display text-sm font-semibold text-red-600 transition active:bg-red-50 hover:bg-red-50">
+        Διαγραφή
+      </button>
       <p id="detail-new-client" class="mt-1 hidden font-display text-sm font-bold text-charcoal">Νέος πελάτης</p>
       <button id="detail-replace-patient" type="button"
         class="mt-3 hidden min-h-11 w-full rounded-full border border-slate-200 px-4 py-2 font-display text-sm font-semibold text-charcoal transition hover:bg-sand">
@@ -624,10 +628,6 @@ const majorSlots = Array.from({ length: TOTAL_DAY_MINUTES / MAJOR_MINUTES }, (_,
           Επανάληψη
         </button>
       </div>
-      <button id="detail-delete"
-        class="mt-4 min-h-12 w-full rounded-full border border-red-200 px-6 py-3 font-display text-sm font-semibold text-red-600 transition active:bg-red-50 hover:bg-red-50">
-        Διαγραφή
-      </button>
     </div>
   </div>
 
@@ -798,10 +798,15 @@ const majorSlots = Array.from({ length: TOTAL_DAY_MINUTES / MAJOR_MINUTES }, (_,
   let adminEmail: string | null = null;
 
   async function ensureAdminEmail() {
-    if (adminEmail !== null) return adminEmail;
+    if (adminEmail) return adminEmail;
     const { data: { session } } = await supabase.auth.getSession();
-    adminEmail = session?.user?.email ?? "";
-    return adminEmail;
+    let email = session?.user?.email ?? "";
+    if (!email) {
+      const { data: { user } } = await supabase.auth.getUser();
+      email = user?.email ?? "";
+    }
+    if (email) adminEmail = email;
+    return adminEmail ?? "";
   }
 
   function canSeePayments(a: Pick<Appointment, "therapist_id">) {
@@ -3470,7 +3475,8 @@ const majorSlots = Array.from({ length: TOTAL_DAY_MINUTES / MAJOR_MINUTES }, (_,
     document.getElementById("detail-new-client")!.classList.toggle("hidden", !isNewClientVisit(a));
   }
 
-  function openDetail(a: Appointment) {
+  async function openDetail(a: Appointment) {
+    await ensureAdminEmail();
     hideApptPreview();
     hideCtxMenu();
     selectedAppt = a;
