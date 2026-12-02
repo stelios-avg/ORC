@@ -3,7 +3,7 @@
  *
  * Online booking routing:
  *   Physiotherapy     → whichever physiotherapist is free at that time
- *   Osteopathy        → Charalambos only (45′ session)
+ *   Osteopathy        → Charalambos only (45′ at 60€, or 1 hour at 70€)
  *   Clinical Pilates  → not online; clients call. Staff still book it in admin.
  *
  * Antreas & Constantina are on the admin schedule (physiotherapy) but are not
@@ -82,6 +82,8 @@ export const BOOKABLE_SERVICES: {
   labelEn: string;
   therapistSlug: TherapistSlug;
   durationMin: number;
+  /** Shown on the public booking choice. Saved on the appointment. */
+  priceEur?: number;
   /** Hide “με …” — therapist is auto-assigned or calendar is anonymous */
   hideTherapistName?: boolean;
 }[] = [
@@ -99,6 +101,15 @@ export const BOOKABLE_SERVICES: {
     labelEn: "Osteopathy",
     therapistSlug: "charalambos",
     durationMin: 45,
+    priceEur: 60,
+  },
+  {
+    key: "osteopathy",
+    labelEl: "Οστεοπαθητική — 1 ώρα",
+    labelEn: "Osteopathy — 1 hour",
+    therapistSlug: "charalambos",
+    durationMin: 60,
+    priceEur: 70,
   },
 ];
 
@@ -151,6 +162,7 @@ export const ADMIN_SERVICES: {
   { label: "Φυσιοθεραπεία ΓΕΣΥ χωρίς συμπλήρωση", defaultPrice: 0, durationMin: 45 },
   { label: "Μασάζ", defaultPrice: 50, durationMin: 60 },
   { label: "Οστεοπαθητική", defaultPrice: 60, durationMin: 45, therapistSlug: "charalambos" },
+  { label: "Οστεοπαθητική — 1 ώρα", defaultPrice: 70, durationMin: 60, therapistSlug: "charalambos" },
   { label: "Οστεοπαθητική — Αξιολόγηση", defaultPrice: 60, durationMin: 60, therapistSlug: "charalambos" },
   { label: "Κλινική Πιλάτες", defaultPrice: null, durationMin: 45 },
   { label: "Άλλο", defaultPrice: null, durationMin: 45 },

@@ -99,6 +99,8 @@ export interface Appointment {
   recurrence_group: string | null;
   /** Standing weekly visit. One row is shown every week; no extra future rows. */
   repeats_forever: boolean;
+  /** Calendar days (YYYY-MM-DD) a standing weekly visit should not appear. */
+  skipped_on?: string[] | null;
   /** Admin email that cancelled it (masters' cancelled-bookings list). */
   cancelled_by: string | null;
   cancelled_at: string | null;

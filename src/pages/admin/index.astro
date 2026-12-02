@@ -459,8 +459,10 @@ const majorSlots = Array.from({ length: TOTAL_DAY_MINUTES / MAJOR_MINUTES }, (_,
             <option value="weekly" selected>Κάθε εβδομάδα</option>
             <option value="monthly">Κάθε μήνα</option>
             <option value="custom">Προσαρμοσμένη</option>
+            <option value="forever">Επ’ αόριστον</option>
           </select>
         </div>
+        <p id="ctx-repeat-forever-note" class="hidden text-xs text-charcoal-muted">Φαίνεται κάθε εβδομάδα την ίδια μέρα και ώρα. Δεν δημιουργεί άλλα ραντεβού.</p>
         <div id="ctx-repeat-opts" class="grid grid-cols-2 gap-3">
           <div id="ctx-repeat-interval-wrap" class="hidden">
             <label class="mb-1 block text-sm font-medium text-charcoal" for="ctx-repeat-interval">Κάθε πόσες εβδομάδες</label>
@@ -1045,6 +1047,8 @@ const majorSlots = Array.from({ length: TOTAL_DAY_MINUTES / MAJOR_MINUTES }, (_,
   let therapistFilter: string | null = null;
   let patients: Patient[] = [];
   let selectedAppt: Appointment | null = null;
+  /** Calendar day the open card was showing. Forever rows keep their original date. */
+  let selectedOccurrence = new Date();
   let monthAppts: Appointment[] = [];
 
   const APPT_SELECT = "*, patients(id, name, phone), therapists(id, slug, name_el, name_en)";
@@ -1154,9 +1158,20 @@ const majorSlots = Array.from({ length: TOTAL_DAY_MINUTES / MAJOR_MINUTES }, (_,
 
   const startOfMonth = (d: Date) => new Date(d.getFullYear(), d.getMonth(), 1);
   const sameDay = (a: Date, b: Date) => a.toDateString() === b.toDateString();
+  const dayKey = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
+  /** A standing weekly visit can skip one calendar day without ending the series. */
+  function isSkipped(a: { skipped_on?: string[] | null }, day: Date): boolean {
+    const list = a.skipped_on;
+    if (!list?.length) return false;
+    const key = dayKey(day);
+    return list.some((d) => String(d).slice(0, 10) === key);
+  }
 
   /** Standing weekly visit: the one saved row also appears on later matching weekdays. */
   function occursOn(a: Appointment, day: Date): boolean {
+    if (isSkipped(a, day)) return false;
     const start = new Date(a.start_time);
     if (sameDay(start, day)) return true;
     if (!a.repeats_forever) return false;
@@ -1202,7 +1217,7 @@ const majorSlots = Array.from({ length: TOTAL_DAY_MINUTES / MAJOR_MINUTES }, (_,
   /** Gap jumps keep the chosen time near the top so the hours through 22:00 stay visible. */
   let pendingGapAlign: "center" | "start" = "center";
 
-  type GapRow = Pick<Appointment, "start_time" | "end_time" | "repeats_forever" | "is_blocked_time">;
+  type GapRow = Pick<Appointment, "start_time" | "end_time" | "repeats_forever" | "is_blocked_time" | "skipped_on">;
 
   function spanOnDay(a: GapRow, day: Date): { start: number; end: number } | null {
     const start = new Date(a.start_time);
@@ -1390,7 +1405,7 @@ const majorSlots = Array.from({ length: TOTAL_DAY_MINUTES / MAJOR_MINUTES }, (_,
       for (let start = 0; ; start += page) {
         let q = supabase
           .from("appointments")
-          .select("start_time, end_time, repeats_forever, is_blocked_time")
+          .select("start_time, end_time, repeats_forever, is_blocked_time, skipped_on")
           .eq("therapist_id", therapistId)
           .eq("repeats_forever", forever)
           .neq("status", "cancelled")
@@ -1789,7 +1804,7 @@ const majorSlots = Array.from({ length: TOTAL_DAY_MINUTES / MAJOR_MINUTES }, (_,
       return;
     }
 
-    const appts = (data ?? []) as Appointment[];
+    const appts = ((data ?? []) as Appointment[]).filter((a) => occursOn(a, currentDay));
     try {
       const standing = await fetchForeverAppointments(dayEnd);
       if (token !== dayToken) return;
@@ -3256,9 +3271,17 @@ const majorSlots = Array.from({ length: TOTAL_DAY_MINUTES / MAJOR_MINUTES }, (_,
   const ctxRepeatIntervalInput = document.getElementById("ctx-repeat-interval") as HTMLInputElement;
   const ctxRepeatCountWrap = document.getElementById("ctx-repeat-count-wrap")!;
   const ctxRepeatCountInput = document.getElementById("ctx-repeat-count") as HTMLInputElement;
+  const ctxRepeatOpts = document.getElementById("ctx-repeat-opts")!;
+  const ctxRepeatForeverNote = document.getElementById("ctx-repeat-forever-note")!;
+  const ctxRepeatSubmit = document.querySelector("#repeat-form button[type=submit]") as HTMLButtonElement;
 
   function syncCtxRepeatControls() {
+    const forever = ctxRepeatSelect.value === "forever";
     ctxRepeatIntervalWrap.classList.toggle("hidden", ctxRepeatSelect.value !== "custom");
+    ctxRepeatOpts.classList.toggle("hidden", forever);
+    ctxRepeatOpts.classList.toggle("grid", !forever);
+    ctxRepeatForeverNote.classList.toggle("hidden", !forever);
+    ctxRepeatSubmit.textContent = forever ? "Αποθήκευση" : "Δημιουργία";
   }
   ctxRepeatSelect.addEventListener("change", syncCtxRepeatControls);
 
@@ -3299,6 +3322,29 @@ const majorSlots = Array.from({ length: TOTAL_DAY_MINUTES / MAJOR_MINUTES }, (_,
     err.classList.add("hidden");
     const btn = (e.target as HTMLFormElement).querySelector("button[type=submit]") as HTMLButtonElement;
     if (btn.disabled) return;
+    if (ctxRepeatSelect.value === "forever") {
+      if (source.repeats_forever) {
+        err.textContent = "Είναι ήδη επ’ αόριστον.";
+        err.classList.remove("hidden");
+        return;
+      }
+      btn.disabled = true;
+      const { error } = await supabase
+        .from("appointments")
+        .update({ repeats_forever: true })
+        .eq("id", source.id);
+      btn.disabled = false;
+      if (error) {
+        err.textContent = error.message;
+        err.classList.remove("hidden");
+        return;
+      }
+      source.repeats_forever = true;
+      closeModal(repeatModal);
+      if (selectedAppt?.id === source.id) openDetail(source);
+      refresh();
+      return;
+    }
     const extra = Math.min(51, Math.max(1, Number(ctxRepeatCountInput.value) || 1));
     const dates = buildOccurrences(
       new Date(source.start_time),
@@ -3480,6 +3526,8 @@ const majorSlots = Array.from({ length: TOTAL_DAY_MINUTES / MAJOR_MINUTES }, (_,
     hideApptPreview();
     hideCtxMenu();
     selectedAppt = a;
+    selectedOccurrence = new Date(currentDay);
+    selectedOccurrence.setHours(0, 0, 0, 0);
     pendingPatient = null;
     paintDetailIdentity(a);
     document.getElementById("detail-replace-patient")!.classList.toggle("hidden", a.is_blocked_time);
@@ -4033,6 +4081,26 @@ const majorSlots = Array.from({ length: TOTAL_DAY_MINUTES / MAJOR_MINUTES }, (_,
     cancelled_at: new Date().toISOString(),
   });
 
+  async function cancelOne(a: Appointment) {
+    const { error } = a.is_blocked_time
+      ? await supabase.from("appointments").delete().eq("id", a.id)
+      : await supabase.from("appointments").update(cancelStamp()).eq("id", a.id);
+    return error;
+  }
+
+  /** Hide one week of a standing visit. The other weeks stay. */
+  async function skipForeverDay(a: Appointment, day: Date) {
+    const key = dayKey(day);
+    const skipped = [
+      ...new Set([...(a.skipped_on ?? []).map((d) => String(d).slice(0, 10)), key]),
+    ];
+    const { error } = await supabase
+      .from("appointments")
+      .update({ skipped_on: skipped })
+      .eq("id", a.id);
+    return error;
+  }
+
   async function runDelete(mode: "one" | "series" | "upcoming") {
     const a = selectedAppt;
     if (!a) return;
@@ -4042,15 +4110,22 @@ const majorSlots = Array.from({ length: TOTAL_DAY_MINUTES / MAJOR_MINUTES }, (_,
     deleteError.classList.add("hidden");
 
     let error: { message: string } | null = null;
-    if (mode === "series" && deleteSeriesIds.length) {
-      // Patient appointments are soft-cancelled (kept for the masters' cancelled
-      // list); blocked time is just removed.
-      ({ error } = a.is_blocked_time
-        ? await supabase.from("appointments").delete().in("id", deleteSeriesIds)
-        : await supabase
-            .from("appointments")
-            .update(cancelStamp())
-            .in("id", deleteSeriesIds));
+    if (mode === "one") {
+      // One calendar day only. A standing weekly visit is a single row, so
+      // cancelling it would remove every week.
+      error = a.repeats_forever
+        ? await skipForeverDay(a, selectedOccurrence)
+        : await cancelOne(a);
+    } else if (mode === "series") {
+      if (deleteSeriesIds.length) {
+        ({ error } = a.is_blocked_time
+          ? await supabase.from("appointments").delete().in("id", deleteSeriesIds)
+          : await supabase
+              .from("appointments")
+              .update(cancelStamp())
+              .in("id", deleteSeriesIds));
+      }
+      if (!error) error = await cancelOne(a);
     } else if (mode === "upcoming" && a.patient_id) {
       let q = supabase
         .from("appointments")
@@ -4061,14 +4136,9 @@ const majorSlots = Array.from({ length: TOTAL_DAY_MINUTES / MAJOR_MINUTES }, (_,
       // Non-masters only clear their own calendar
       if (!isMasterAccount(adminEmail)) q = q.eq("therapist_id", a.therapist_id ?? "");
       ({ error } = await q);
-    }
-    if (!error) {
-      ({ error } = a.is_blocked_time
-        ? await supabase.from("appointments").delete().eq("id", a.id)
-        : await supabase
-            .from("appointments")
-            .update(cancelStamp())
-            .eq("id", a.id));
+      if (!error) error = await cancelOne(a);
+    } else {
+      error = await cancelOne(a);
     }
     btns.forEach((b) => (b.disabled = false));
     if (error) {
@@ -4122,11 +4192,11 @@ const majorSlots = Array.from({ length: TOTAL_DAY_MINUTES / MAJOR_MINUTES }, (_,
     if (!a.is_blocked_time) sq = sq.eq("patient_id", a.patient_id ?? "");
     const { data: seriesRows } = await sq;
     deleteSeriesIds = ((seriesRows ?? []) as Pick<Appointment, "id" | "start_time" | "recurrence_group">[])
-      .filter(
-        (r) =>
-          (a.recurrence_group && r.recurrence_group === a.recurrence_group) ||
-          isSameSlot(r.start_time),
-      )
+      .filter((r) => {
+        const sameSeries = !!a.recurrence_group && r.recurrence_group === a.recurrence_group;
+        if (a.repeats_forever) return sameSeries;
+        return sameSeries || isSameSlot(r.start_time);
+      })
       .map((r) => r.id);
     const seriesCount = deleteSeriesIds.length;
 
@@ -4143,16 +4213,11 @@ const majorSlots = Array.from({ length: TOTAL_DAY_MINUTES / MAJOR_MINUTES }, (_,
       upcomingCount = count ?? 0;
     }
 
-    if (!seriesCount && !upcomingCount) {
+    if (!a.repeats_forever && !seriesCount && !upcomingCount) {
       if (!confirm("Σίγουρα θέλετε να διαγράψετε αυτή την καταχώρηση;")) return;
       const deleteBtn = document.getElementById("detail-delete") as HTMLButtonElement;
       deleteBtn.disabled = true;
-      const { error } = a.is_blocked_time
-        ? await supabase.from("appointments").delete().eq("id", a.id)
-        : await supabase
-            .from("appointments")
-            .update(cancelStamp())
-            .eq("id", a.id);
+      const error = await cancelOne(a);
       deleteBtn.disabled = false;
       if (error) {
         alert(`Η διαγραφή απέτυχε: ${error.message}`);
@@ -4164,11 +4229,28 @@ const majorSlots = Array.from({ length: TOTAL_DAY_MINUTES / MAJOR_MINUTES }, (_,
       return;
     }
 
-    deleteInfo.textContent = "Η καταχώρηση συνδέεται με άλλες. Τι θέλετε να διαγραφεί;";
-    deleteSeriesBtn.classList.toggle("hidden", !seriesCount);
-    deleteSeriesBtn.textContent = `Αυτή + τις επαναλήψεις ίδιας μέρας & ώρας (${seriesCount})`;
+    const dayName = selectedOccurrence.toLocaleDateString("el-GR", {
+      weekday: "long",
+      day: "numeric",
+      month: "long",
+    });
+    deleteOnlyBtn.textContent = a.repeats_forever || seriesCount
+      ? `Μόνο ${dayName}`
+      : "Μόνο αυτή την καταχώρηση";
+    if (a.repeats_forever) {
+      deleteInfo.textContent = "Να φύγει μόνο αυτή η μέρα; Οι άλλες εβδομάδες μένουν.";
+      deleteSeriesBtn.classList.remove("hidden");
+      deleteSeriesBtn.textContent = "Όλες οι εβδομάδες";
+    } else if (seriesCount) {
+      deleteInfo.textContent = "Να φύγει μόνο αυτή η μέρα, ή και οι επαναλήψεις;";
+      deleteSeriesBtn.classList.remove("hidden");
+      deleteSeriesBtn.textContent = `Όλες οι επαναλήψεις ίδιας μέρας και ώρας (${seriesCount})`;
+    } else {
+      deleteInfo.textContent = "Υπάρχουν και άλλα επερχόμενα ραντεβού του πελάτη. Τι να φύγει;";
+      deleteSeriesBtn.classList.add("hidden");
+    }
     deleteUpcomingBtn.classList.toggle("hidden", !upcomingCount);
-    deleteUpcomingBtn.textContent = `Αυτή + όλα τα επερχόμενα του πελάτη (${upcomingCount})`;
+    deleteUpcomingBtn.textContent = `Αυτή και όλα τα επερχόμενα του πελάτη (${upcomingCount})`;
     deleteError.classList.add("hidden");
     openModal(deleteModal);
   });
