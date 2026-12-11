@@ -356,7 +356,6 @@ const phoneOnly = PHONE_ONLY_SERVICES.map((s) => ({
     ];
     let sessionMin = 45;
     const CLOSED_DAYS = [0, 6]; // Sunday, Saturday
-    const MAX_MONTHS_AHEAD = 2; // bookable window: this month + 2
     const MIN_LEAD_MS = 60 * 60 * 1000; // can't book less than 1h ahead
 
     const card     = document.getElementById("booking-card");
@@ -531,9 +530,8 @@ const phoneOnly = PHONE_ONLY_SERVICES.map((s) => ({
 
       const today = new Date(); today.setHours(0, 0, 0, 0);
       const minMonth = startOfMonth(today);
-      const maxMonth = new Date(today.getFullYear(), today.getMonth() + MAX_MONTHS_AHEAD, 1);
       calPrev.disabled = viewMonth <= minMonth;
-      calNext.disabled = viewMonth >= maxMonth;
+      calNext.disabled = false;
 
       // Blank cells before the 1st (Monday-first offset)
       const offset = (viewMonth.getDay() + 6) % 7;
