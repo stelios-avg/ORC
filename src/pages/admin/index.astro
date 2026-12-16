@@ -78,6 +78,12 @@ const majorSlots = Array.from({ length: TOTAL_DAY_MINUTES / MAJOR_MINUTES }, (_,
       </button>
     ))}
   </div>
+
+  <div id="physio-day-count" class="mb-3 hidden rounded-2xl bg-white px-4 py-3 ring-1 ring-slate-200">
+    <p id="physio-day-total" class="font-display text-sm font-bold text-charcoal"></p>
+    <p id="physio-day-each" class="mt-1 text-xs leading-relaxed text-charcoal-muted"></p>
+  </div>
+
   <p id="cal-scroll-hint" class="mb-2 hidden text-center text-[11px] text-charcoal-muted">
     Σύρετε οριζόντια για να δείτε όλους τους θεραπευτές
   </p>
@@ -1487,6 +1493,7 @@ const majorSlots = Array.from({ length: TOTAL_DAY_MINUTES / MAJOR_MINUTES }, (_,
     monthView.classList.toggle("hidden", mode !== "month");
     dayActions.classList.toggle("hidden", mode !== "day");
     fabAppt.classList.toggle("hidden", mode !== "day");
+    if (mode !== "day") document.getElementById("physio-day-count")!.classList.add("hidden");
     emptyMsg.classList.add("hidden");
     refresh();
   }
@@ -1825,6 +1832,62 @@ const majorSlots = Array.from({ length: TOTAL_DAY_MINUTES / MAJOR_MINUTES }, (_,
     if (viewMode !== "day") return;
     lastDayAppts = appts;
     paintDay(cols, appts);
+    void loadPhysioDayCount(currentDay, token);
+  }
+
+  const physioDayCount = document.getElementById("physio-day-count")!;
+  const physioDayTotal = document.getElementById("physio-day-total")!;
+  const physioDayEach = document.getElementById("physio-day-each")!;
+  const PHYSIOS = THERAPISTS.filter((t) => t.specialty === "physiotherapy");
+
+  /** Kept physiotherapy visits on this day. Charalambos, Pilates, blocks and cancellations stay out. */
+  async function loadPhysioDayCount(day: Date, token: number) {
+    if (viewMode !== "day") {
+      physioDayCount.classList.add("hidden");
+      return;
+    }
+    const dayStart = new Date(day);
+    dayStart.setHours(0, 0, 0, 0);
+    const dayEnd = new Date(dayStart);
+    dayEnd.setDate(dayEnd.getDate() + 1);
+    const ids = PHYSIOS.map((t) => t.id);
+    const fields = "id, therapist_id, start_time, end_time, repeats_forever, skipped_on, is_blocked_time, status";
+    const [{ data: todays, error: todayError }, { data: standing, error: standingError }] = await Promise.all([
+      supabase
+        .from("appointments")
+        .select(fields)
+        .in("therapist_id", ids)
+        .eq("is_blocked_time", false)
+        .neq("status", "cancelled")
+        .gte("start_time", dayStart.toISOString())
+        .lt("start_time", dayEnd.toISOString()),
+      supabase
+        .from("appointments")
+        .select(fields)
+        .in("therapist_id", ids)
+        .eq("is_blocked_time", false)
+        .eq("repeats_forever", true)
+        .neq("status", "cancelled")
+        .lt("start_time", dayEnd.toISOString()),
+    ]);
+    if (token !== dayToken || viewMode !== "day") return;
+    if (todayError || standingError) {
+      physioDayCount.classList.add("hidden");
+      return;
+    }
+    const byId = new Map<string, Appointment>();
+    for (const row of [...(todays ?? []), ...(standing ?? [])] as Appointment[]) {
+      if (!occursOn(row, dayStart)) continue;
+      byId.set(row.id, row);
+    }
+    const counts = new Map(PHYSIOS.map((t) => [t.id, 0]));
+    for (const row of byId.values()) {
+      counts.set(row.therapist_id ?? "", (counts.get(row.therapist_id ?? "") ?? 0) + 1);
+    }
+    const total = [...counts.values()].reduce((sum, n) => sum + n, 0);
+    physioDayTotal.textContent = `Φυσιοθεραπεία · όλοι μαζί ${total}`;
+    physioDayEach.textContent = PHYSIOS.map((t) => `${t.nameEl} ${counts.get(t.id) ?? 0}`).join(" · ");
+    physioDayCount.classList.remove("hidden");
   }
 
   function paintDay(cols: typeof THERAPISTS, appts: Appointment[]) {
