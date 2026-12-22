@@ -511,7 +511,7 @@ const majorSlots = Array.from({ length: TOTAL_DAY_MINUTES / MAJOR_MINUTES }, (_,
       </button>
       <button id="detail-delete-all" type="button"
         class="mt-1 hidden min-h-11 w-full rounded-full px-4 py-2 font-display text-xs font-semibold text-charcoal-muted underline-offset-2 hover:underline">
-        Διαγραφή όλων των εβδομάδων
+        Διαγραφή από αυτή τη μέρα και μετά
       </button>
       <p id="detail-new-client" class="mt-1 hidden font-display text-sm font-bold text-charcoal">Νέος πελάτης</p>
       <button id="detail-replace-patient" type="button"
@@ -1182,6 +1182,7 @@ const majorSlots = Array.from({ length: TOTAL_DAY_MINUTES / MAJOR_MINUTES }, (_,
   /** Standing weekly visit: the one saved row also appears on later matching weekdays. */
   function occursOn(a: Appointment, day: Date): boolean {
     if (isSkipped(a, day)) return false;
+    if (a.repeats_until && dayKey(day) >= String(a.repeats_until).slice(0, 10)) return false;
     const start = new Date(a.start_time);
     if (sameDay(start, day)) return true;
     if (!a.repeats_forever) return false;
@@ -1227,7 +1228,7 @@ const majorSlots = Array.from({ length: TOTAL_DAY_MINUTES / MAJOR_MINUTES }, (_,
   /** Gap jumps keep the chosen time near the top so the hours through 22:00 stay visible. */
   let pendingGapAlign: "center" | "start" = "center";
 
-  type GapRow = Pick<Appointment, "start_time" | "end_time" | "repeats_forever" | "is_blocked_time" | "skipped_on">;
+  type GapRow = Pick<Appointment, "start_time" | "end_time" | "repeats_forever" | "is_blocked_time" | "skipped_on" | "repeats_until">;
 
   function spanOnDay(a: GapRow, day: Date): { start: number; end: number } | null {
     const start = new Date(a.start_time);
@@ -1415,7 +1416,7 @@ const majorSlots = Array.from({ length: TOTAL_DAY_MINUTES / MAJOR_MINUTES }, (_,
       for (let start = 0; ; start += page) {
         let q = supabase
           .from("appointments")
-          .select("start_time, end_time, repeats_forever, is_blocked_time, skipped_on")
+          .select("start_time, end_time, repeats_forever, is_blocked_time, skipped_on, repeats_until")
           .eq("therapist_id", therapistId)
           .eq("repeats_forever", forever)
           .neq("status", "cancelled")
@@ -1851,7 +1852,7 @@ const majorSlots = Array.from({ length: TOTAL_DAY_MINUTES / MAJOR_MINUTES }, (_,
     const dayEnd = new Date(dayStart);
     dayEnd.setDate(dayEnd.getDate() + 1);
     const ids = PHYSIOS.map((t) => t.id);
-    const fields = "id, therapist_id, start_time, end_time, repeats_forever, skipped_on, is_blocked_time, status";
+    const fields = "id, therapist_id, start_time, end_time, repeats_forever, skipped_on, repeats_until, is_blocked_time, status";
     const [{ data: todays, error: todayError }, { data: standing, error: standingError }] = await Promise.all([
       supabase
         .from("appointments")
@@ -4185,7 +4186,7 @@ const majorSlots = Array.from({ length: TOTAL_DAY_MINUTES / MAJOR_MINUTES }, (_,
 
     let standingQ = supabase
       .from("appointments")
-      .select("id, start_time, end_time, repeats_forever, skipped_on, is_blocked_time")
+      .select("id, start_time, end_time, repeats_forever, skipped_on, repeats_until, is_blocked_time")
       .eq("repeats_forever", true)
       .eq("therapist_id", a.therapist_id ?? "")
       .neq("status", "cancelled")
@@ -4204,7 +4205,7 @@ const majorSlots = Array.from({ length: TOTAL_DAY_MINUTES / MAJOR_MINUTES }, (_,
     if (!a.recurrence_group) return null;
     const { data: sameDayRows, error: dayError } = await supabase
       .from("appointments")
-      .select("id, is_blocked_time, repeats_forever, skipped_on, start_time, end_time")
+      .select("id, is_blocked_time, repeats_forever, skipped_on, repeats_until, start_time, end_time")
       .eq("recurrence_group", a.recurrence_group)
       .neq("id", a.id)
       .neq("status", "cancelled")
@@ -4220,19 +4221,32 @@ const majorSlots = Array.from({ length: TOTAL_DAY_MINUTES / MAJOR_MINUTES }, (_,
     return null;
   }
 
-  /** Cancel the whole standing visit or counted series. */
+  /** Cancel this day and the later weeks. Earlier visits stay. */
   async function deleteAllWeeks(a: Appointment) {
+    const from = new Date(selectedOccurrence);
+    from.setHours(0, 0, 0, 0);
+    const fromIso = from.toISOString();
     if (a.recurrence_group) {
       const { error } = a.is_blocked_time
-        ? await supabase.from("appointments").delete().eq("recurrence_group", a.recurrence_group)
+        ? await supabase.from("appointments").delete().eq("recurrence_group", a.recurrence_group).gte("start_time", fromIso)
         : await supabase
             .from("appointments")
             .update(cancelStamp())
             .eq("recurrence_group", a.recurrence_group)
-            .neq("status", "cancelled");
+            .eq("repeats_forever", false)
+            .neq("status", "cancelled")
+            .gte("start_time", fromIso);
       if (error) return error;
     }
-    if (a.repeats_forever || !a.recurrence_group) return await cancelOne(a);
+    if (a.repeats_forever) {
+      // Keep the weeks already shown. The standing row stops from this day.
+      const { error } = await supabase
+        .from("appointments")
+        .update({ repeats_until: dayKey(from) })
+        .eq("id", a.id);
+      return error;
+    }
+    if (!a.recurrence_group) return await cancelOne(a);
     return null;
   }
 
@@ -4290,7 +4304,7 @@ const majorSlots = Array.from({ length: TOTAL_DAY_MINUTES / MAJOR_MINUTES }, (_,
   document.getElementById("detail-delete-all")!.addEventListener("click", async () => {
     const a = selectedAppt;
     if (!a || !canDelete(a)) return;
-    if (!confirm("Να φύγουν όλες οι εβδομάδες αυτού του ραντεβού;")) return;
+    if (!confirm("Να φύγουν αυτή η μέρα και οι επόμενες;\nΟι προηγούμενες μένουν.")) return;
     const btn = document.getElementById("detail-delete-all") as HTMLButtonElement;
     btn.disabled = true;
     const error = await deleteAllWeeks(a);
